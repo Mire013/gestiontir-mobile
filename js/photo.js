@@ -379,9 +379,10 @@ function enGris(canvas) {
  * Ouvre l'écran d'analyse d'une photo de cible.
  * @param {{ cible: object, trou: number, valider: (impacts: Array<{visuel:number,x:number,y:number}>) => void }} options
  *   cible : cible de la liste du PC ; trou : diamètre du trou (mm) ; attendus : nombre de coups probablement tirés (modifiable) ;
+ *   connus : impacts déjà saisis sur ce carton (visuel, x, y en mm) : montrés en gris et jamais reproposés ;
  *   valider : reçoit les impacts retenus (mm).
  */
-export function ouvrirAnalysePhoto({ cible, trou, attendus = null, valider }) {
+export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], valider }) {
   // Visuels, rayon extérieur
   const nombreVisuels = centresVisuels(cible).length;
   // État
@@ -440,13 +441,15 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, valider }) {
 
   // ----- Détection -----
   const trouPx = () => Math.max(1, trou * calage.echelle);
+  // Un point de la photo (pixels) correspond-il à un trou déjà saisi ? (même carton photographié plusieurs fois)
+  const estConnu = (c) => connus.some((k) => { const q = enPixels(k); return k.visuel === (c.visuel ?? 0) && Math.hypot(q.x - c.x, q.y - c.y) < 1.3 * trouPx(); });
   const detecter = () => {
     // Zones : disque un peu plus grand que la dernière zone
     const zones = centres.map((c) => ({ ...c, rayon: diametreExterieur(cible) / 2 * calage.echelle + 0.5 * trouPx() }));
     // Trous ajoutés à la main, conservés
     const manuels = impacts.filter((i) => i.manuel || i.propose);
     // Détection automatique
-    const auto = detecterDansGris(gris, image.width, image.height, zones, trouPx(), sensibilite).map((t) => ({ ...t, ...enMm(calage, centres[t.visuel], t) }));
+    const auto = detecterDansGris(gris, image.width, image.height, zones, trouPx(), sensibilite).filter((t) => !estConnu(t)).map((t) => ({ ...t, ...enMm(calage, centres[t.visuel], t) }));
     // Ordre de saisie arbitraire : par visuel, puis de haut en bas et de gauche à droite
     impacts = [...auto, ...manuels];
     etape = "revue"; rafraichir();
@@ -474,6 +477,13 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, valider }) {
       }
     }
 
+    // Trous déjà saisis lors des photos précédentes : cercles gris pointillés, non modifiables
+    if (etape === "revue" && connus.length) {
+      ctx.strokeStyle = "rgba(200,200,200,.9)"; ctx.lineWidth = e * 1.2; ctx.setLineDash([4 * e, 3 * e]);
+      for (const k of connus) { const p = enPixels(k); ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(trouPx() * 0.8, 6 * e), 0, Math.PI * 2); ctx.stroke(); }
+      ctx.setLineDash([]);
+    }
+
     // Trous retenus : numérotés ; orange = à vérifier ; bleu = ajouté à la main
     if (etape === "revue") {
       const r = Math.max(trouPx() * 0.8, 6 * e);
@@ -489,7 +499,7 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, valider }) {
     // Texte et boutons de l'étape
     if (etape === "choix") {
       consigne.textContent = "Prenez la cible en photo, de face, entière et bien éclairée (sans ombre), le plus près possible.";
-      actions.replaceChildren(el("button", { class: "principal", onclick: () => choisir(true) }, "ðŸ“· Prendre une photo"), el("button", { onclick: () => choisir(false) }, "Choisir une image"));
+      actions.replaceChildren(el("button", { class: "principal", onclick: () => choisir(true) }, "📷 Prendre une photo"), el("button", { onclick: () => choisir(false) }, "Choisir une image"));
       resume.textContent = "";
     } else if (etape === "points") {
       consigne.textContent = nombreVisuels === 1
@@ -507,7 +517,7 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, valider }) {
       actions.replaceChildren(
         el("button", { onclick: () => { points = []; calage = null; impacts = []; etape = "points"; rafraichir(); } }, "Refaire"),
         el("button", { class: "principal", disabled: n === 0, onclick: () => { valider(ordonner(impacts).map((i) => ({ visuel: i.visuel, x: Math.round(i.x * 100) / 100, y: Math.round(i.y * 100) / 100 }))); fermer(); } }, `Ajouter ${n} impact(s)`));
-      resume.textContent = `${n} impact(s) : ${impacts.filter((i) => !i.manuel).length} repéré(s), ${impacts.filter((i) => i.manuel).length} ajouté(s) à la main${douteux ? `, ${douteux} à vérifier (orange : peut-être deux trous voisins)` : ""}. Échelle : ${nombre(calage.echelle, 1)} pixels par mm.`;
+      resume.textContent = `${connus.length ? `${connus.length} trou(s) déjà saisi(s) (gris, ignorés). ` : ""}${n} nouveau(x) impact(s) : ${impacts.filter((i) => !i.manuel).length} repéré(s), ${impacts.filter((i) => i.manuel).length} ajouté(s) à la main${douteux ? `, ${douteux} à vérifier (orange : peut-être deux trous voisins)` : ""}. Échelle : ${nombre(calage.echelle, 1)} pixels par mm.`;
     }
     reglage.hidden = etape !== "revue";
     zoneCoups.hidden = etape !== "revue";
@@ -533,7 +543,7 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, valider }) {
     const zones = centres.map((c) => ({ ...c, rayon: diametreExterieur(cible) / 2 * calage.echelle + 0.5 * trouPx() }));
     const candidats = detecterDansGris(gris, image.width, image.height, zones, trouPx(), 5, { relache: true })
       // Pas déjà dans la liste
-      .filter((c) => !impacts.some((i) => { const p = enPixels(i); return Math.hypot(p.x - c.x, p.y - c.y) < 0.9 * trouPx(); }))
+      .filter((c) => !estConnu(c) && !impacts.some((i) => { const p = enPixels(i); return Math.hypot(p.x - c.x, p.y - c.y) < 0.9 * trouPx(); }))
       .map((c) => ({ ...c, mm: enMm(calage, centres[c.visuel], c) }))
       // Un chiffre imprimé sur un axe (cible à un seul visuel) n'est pas retenu
       .filter((c) => nombreVisuels > 1 || (Math.abs(c.mm.x) > 0.8 * trou && Math.abs(c.mm.y) > 0.8 * trou))
