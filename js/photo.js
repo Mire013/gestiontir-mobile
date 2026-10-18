@@ -379,14 +379,15 @@ function enGris(canvas) {
  * Ouvre l'écran d'analyse d'une photo de cible.
  * @param {{ cible: object, trou: number, valider: (impacts: Array<{visuel:number,x:number,y:number}>) => void }} options
  *   cible : cible de la liste du PC ; trou : diamètre du trou (mm) ; attendus : nombre de coups probablement tirés (modifiable) ;
+ *   parCarton : nombre de coups d'un carton entier (mode « 1 photo = 1 carton ») ;
  *   connus : impacts déjà saisis sur ce carton (visuel, x, y en mm) : montrés en gris et jamais reproposés ;
  *   valider : reçoit les impacts retenus (mm).
  */
-export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], valider }) {
+export function ouvrirAnalysePhoto({ cible, trou, attendus = null, parCarton = null, connus = [], valider }) {
   // Visuels, rayon extérieur
   const nombreVisuels = centresVisuels(cible).length;
   // État
-  let etape = "choix", image = null, gris = null, points = [], calage = null, centres = [], impacts = [], sensibilite = 4, manuel = false, loupeActive = false, coups = attendus > 0 ? Math.round(attendus) : null, outil = "ajouter";
+  let etape = "choix", image = null, gris = null, points = [], calage = null, centres = [], impacts = [], sensibilite = 4, manuel = false, loupeActive = false, coups = attendus > 0 ? Math.round(attendus) : null, outil = "ajouter", cumul = connus.length > 0;
 
   // ----- Éléments -----
   const racine = el("div", { class: "photo-ecran" });
@@ -396,10 +397,21 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], 
   const zone = el("div", { class: "photo-zone" }, canvas);
   let zoom = 1, tx = 0, ty = 0;
   // Choix de l'action d'un toucher en revue : ajouter un trou, ou retirer un cercle (jamais les deux à la fois)
-  const boutonOutilAjouter = el("button", { onclick: () => { outil = "ajouter"; rafraichir(); } }, "➕ Ajouter un trou");
+  const boutonOutilAjouter = el("button", { onclick: () => { outil = "ajouter", cumul = connus.length > 0; rafraichir(); } }, "➕ Ajouter un trou");
   const boutonOutilRetirer = el("button", { onclick: () => { outil = "retirer"; rafraichir(); } }, "🗑 Retirer un cercle");
   const barreOutil = el("div", { class: "barre-outils photo-outil" }, boutonOutilAjouter, boutonOutilRetirer);
   barreOutil.hidden = true;
+  // Deux façons d'utiliser les photos d'un même carton : cumul (on ignore les trous déjà saisis) ou 1 photo = 1 carton (tout est nouveau)
+  const changerMode = (c) => {
+    cumul = c;
+    coups = (c ? attendus : parCarton ?? attendus) > 0 ? Math.round(c ? attendus : parCarton ?? attendus) : null;
+    champCoups.value = coups ?? "";
+    if (etape === "revue") detecter(); else rafraichir();
+  };
+  const boutonCumul = el("button", { onclick: () => changerMode(true) }, "Cumul des impacts");
+  const boutonUnique = el("button", { onclick: () => changerMode(false) }, "1 photo = 1 carton");
+  const barreMode = el("div", { class: "barre-outils photo-outil" }, boutonCumul, boutonUnique);
+  barreMode.hidden = connus.length === 0;
   const barreZoom = el("div", { class: "barre-outils photo-zoom" },
     el("button", { onclick: () => zoomerBouton(1 / 1.6) }, "−"), el("button", { onclick: () => zoomerBouton(1.6) }, "+"),
     el("button", { onclick: () => { zoom = 1; tx = 0; ty = 0; appliquerZoom(); rafraichir(); } }, "⤢ Photo entière"));
@@ -420,7 +432,7 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], 
   zoneCoups.hidden = true;  const fermer = () => { racine.remove(); loupe.remove(); };
   racine.append(
     el("div", { class: "photo-entete" }, el("strong", {}, "Analyse d'une photo de cible"), el("button", { onclick: fermer }, "Fermer")),
-    consigne, barreOutil, zone, barreZoom, actions, zoneCoups, reglage, resume);
+    consigne, barreMode, barreOutil, zone, barreZoom, actions, zoneCoups, reglage, resume);
   document.body.append(racine, loupe);
 
   // ----- Choix de la photo -----
@@ -442,7 +454,7 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], 
   // ----- Détection -----
   const trouPx = () => Math.max(1, trou * calage.echelle);
   // Un point de la photo (pixels) correspond-il à un trou déjà saisi ? (même carton photographié plusieurs fois)
-  const estConnu = (c) => connus.some((k) => { const q = enPixels(k); return k.visuel === (c.visuel ?? 0) && Math.hypot(q.x - c.x, q.y - c.y) < 1.3 * trouPx(); });
+  const estConnu = (c) => (cumul && connus.some((k) => { const q = enPixels(k); return k.visuel === (c.visuel ?? 0) && Math.hypot(q.x - c.x, q.y - c.y) < 1.3 * trouPx(); }));
   const detecter = () => {
     // Zones : disque un peu plus grand que la dernière zone
     const zones = centres.map((c) => ({ ...c, rayon: diametreExterieur(cible) / 2 * calage.echelle + 0.5 * trouPx() }));
@@ -478,7 +490,7 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], 
     }
 
     // Trous déjà saisis lors des photos précédentes : cercles gris pointillés, non modifiables
-    if (etape === "revue" && connus.length) {
+    if (etape === "revue" && cumul && connus.length) {
       ctx.strokeStyle = "rgba(200,200,200,.9)"; ctx.lineWidth = e * 1.2; ctx.setLineDash([4 * e, 3 * e]);
       for (const k of connus) { const p = enPixels(k); ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(trouPx() * 0.8, 6 * e), 0, Math.PI * 2); ctx.stroke(); }
       ctx.setLineDash([]);
@@ -517,11 +529,12 @@ export function ouvrirAnalysePhoto({ cible, trou, attendus = null, connus = [], 
       actions.replaceChildren(
         el("button", { onclick: () => { points = []; calage = null; impacts = []; etape = "points"; rafraichir(); } }, "Refaire"),
         el("button", { class: "principal", disabled: n === 0, onclick: () => { valider(ordonner(impacts).map((i) => ({ visuel: i.visuel, x: Math.round(i.x * 100) / 100, y: Math.round(i.y * 100) / 100 }))); fermer(); } }, `Ajouter ${n} impact(s)`));
-      resume.textContent = `${connus.length ? `${connus.length} trou(s) déjà saisi(s) (gris, ignorés). ` : ""}${n} nouveau(x) impact(s) : ${impacts.filter((i) => !i.manuel).length} repéré(s), ${impacts.filter((i) => i.manuel).length} ajouté(s) à la main${douteux ? `, ${douteux} à vérifier (orange : peut-être deux trous voisins)` : ""}. Échelle : ${nombre(calage.echelle, 1)} pixels par mm.`;
+      resume.textContent = `${cumul && connus.length ? `${connus.length} trou(s) déjà saisi(s) (gris, ignorés). ` : ""}${n} nouveau(x) impact(s) : ${impacts.filter((i) => !i.manuel).length} repéré(s), ${impacts.filter((i) => i.manuel).length} ajouté(s) à la main${douteux ? `, ${douteux} à vérifier (orange : peut-être deux trous voisins)` : ""}. Échelle : ${nombre(calage.echelle, 1)} pixels par mm.`;
     }
     reglage.hidden = etape !== "revue";
     zoneCoups.hidden = etape !== "revue";
     barreOutil.hidden = etape !== "revue";
+    boutonCumul.classList.toggle("actif", cumul); boutonUnique.classList.toggle("actif", !cumul);
     boutonOutilAjouter.classList.toggle("actif", outil === "ajouter"); boutonOutilRetirer.classList.toggle("actif", outil === "retirer");
     if (etape === "revue") majCoups();
   };
