@@ -155,6 +155,65 @@ function munitionsPour(s) {
 /** Options d'une liste déroulante. */
 const options = (liste) => liste.map((x) => ({ valeur: x.id, texte: x.nom }));
 
+/** Texte d'une munition dans les listes : nom, stock et dernière fabrication (listes d'un PC récent). */
+function texteMunition(m) {
+  // Stock (sans décimales inutiles)
+  const stock = typeof m.stock === "number" ? ` — ${String(Math.round(m.stock * 100) / 100).replace(".", ",")} en stock` : "";
+  // Dernière fabrication (munition rechargée)
+  const fabrication = m.fabrication ? ` · fab. ${m.fabrication}` : "";
+  return m.nom + stock + fabrication;
+}
+
+/** Options de la liste des munitions (avec stock et dernière fabrication). */
+const optionsMunitions = (liste) => liste.map((m) => ({ valeur: m.id, texte: texteMunition(m) }));
+
+/** Nombre maximal de munitions supplémentaires (trois boîtes en tout), comme sur le PC. */
+const MAX_AUTRES = 2;
+
+/**
+ * Munitions supplémentaires d'une saisie (autres boîtes) : une ligne par munition, puis le bouton d'ajout.
+ * Chaque ligne : munition, coups tirés, lot (munition rechargée), douille de rangement (TSV, munition du
+ * commerce), douilles récupérées. Ligne = { munition, tirs, lot, recuperees, douille }.
+ */
+function lignesAutres(s, avecDouille, libelleTirs, redessiner) {
+  // Liste des lignes (saisies d'une version plus ancienne : aucune)
+  s.autres = s.autres ?? [];
+  const lignes = s.autres.map((a, k) => {
+    const m = trouver(L().munitions, a.munition);
+    // Douilles de rangement : celles du calibre de la munition, plus celle déjà choisie
+    const douilles = (L().douilles ?? []).filter((d) => !m?.calibre || !d.calibre || d.calibre === m.calibre || d.id === a.douille);
+    return el("div", { class: "autre-munition" },
+      el("div", { class: "entete-autre" }, el("strong", {}, `Munition ${k + 2}`),
+        el("button", { type: "button", class: "petit", onclick: () => { s.autres.splice(k, 1); sauver(); redessiner(); } }, "Retirer")),
+      champ("Munition", choix(a, "munition", optionsMunitions(munitionsPour({ arme: s.arme, munition: a.munition })), () => {
+        const mm = trouver(L().munitions, a.munition);
+        a.lot = mm?.lots?.length === 1 ? mm.lots[0].id : null;
+        const memes = (L().douilles ?? []).filter((d) => mm && !mm.rechargee && mm.calibre && d.calibre === mm.calibre);
+        a.douille = memes.length === 1 ? memes[0].id : null;
+        redessiner();
+      })),
+      m?.rechargee ? champ("Lot de douilles", choix(a, "lot", options(m.lots ?? []))) : null,
+      champ(libelleTirs, saisie(a, "tirs", { inputmode: "numeric" }, true)),
+      avecDouille && m && !m.rechargee ? champ("Ranger les douilles dans", choix(a, "douille", options(douilles), redessiner, "Ne pas les garder")) : null,
+      m?.rechargee || (avecDouille && m && a.douille) ? champ("Douilles récupérées", saisie(a, "recuperees", { inputmode: "numeric", placeholder: "Vide = toutes" }, true)) : null);
+  });
+  // Bouton d'ajout (trois munitions au plus)
+  const ajout = s.autres.length < MAX_AUTRES
+    ? el("button", { type: "button", onclick: () => { s.autres.push({ munition: null, tirs: null, lot: null, recuperees: null, douille: null }); sauver(); redessiner(); } }, "+ Ajouter une munition")
+    : null;
+  return [...lignes, ajout];
+}
+
+/** Contrôle des munitions supplémentaires avant de terminer ; message d'erreur ou null. */
+function erreurAutres(s) {
+  for (const [k, a] of (s.autres ?? []).entries()) {
+    if (!a.munition) return `Munition ${k + 2} : choisissez la munition (ou retirez la ligne).`;
+    if (!(a.tirs > 0)) return `Munition ${k + 2} : indiquez le nombre de coups tirés.`;
+    if (a.recuperees > a.tirs) return `Munition ${k + 2} : les douilles récupérées ne peuvent pas dépasser les coups tirés.`;
+  }
+  return null;
+}
+
 // ===================== Démarrage et coffre =====================
 
 /** Premier écran selon la situation du téléphone. */
@@ -529,9 +588,11 @@ function ecranSessionIssf(id, onglet = "cible") {
       champ("Discipline", choix(s, "discipline", options(L().disciplines), () => { recoter(); redessiner(); }),
         s.impacts.length ? "Changer de discipline recalcule les points des impacts." : null),
       champ("Arme", choix(s, "arme", options(armesPour(s)), redessiner)),
-      champ("Munition", choix(s, "munition", options(munitionsPour(s)), () => { const mm = munitionDe(s); s.lot = mm?.lots?.length === 1 ? mm.lots[0].id : null; recoter(); redessiner(); })),
+      champ("Munition", choix(s, "munition", optionsMunitions(munitionsPour(s)), () => { const mm = munitionDe(s); s.lot = mm?.lots?.length === 1 ? mm.lots[0].id : null; recoter(); redessiner(); })),
       m?.rechargee ? champ("Lot de douilles", choix(s, "lot", options(m.lots ?? []))) : null,
       m?.rechargee ? champ("Douilles récupérées", saisie(s, "recuperees", { inputmode: "numeric", placeholder: "Vide = toutes" }, true)) : null,
+      ...lignesAutres(s, false, "Coups tirés avec cette munition", redessiner),
+      s.autres?.length ? el("p", { class: "note" }, "La munition principale fait le reste des impacts (essais compris).") : null,
       el("div", { class: "deux" },
         champ("Poste", saisie(s, "poste")),
         champ("Premier carton n°", saisie(s, "cartonDebut", { inputmode: "numeric" }, true))),
@@ -582,6 +643,8 @@ function ecranSessionIssf(id, onglet = "cible") {
       ? el("button", { class: "principal", onclick: async () => {
           const d = disciplineDe(s);
           if (!d) { toast("Choisissez la discipline."); return; }
+          if (erreurAutres(s)) { toast(erreurAutres(s)); return; }
+          if ((s.autres ?? []).reduce((t, a) => t + (a.tirs ?? 0), 0) >= s.impacts.length) { toast("Les munitions supplémentaires couvrent tous les impacts : il ne reste rien pour la munition principale."); return; }
           if (d && !matchComplet(s.impacts, d) && !(await confirmer("Le match n'est pas complet. Terminer quand même ?", "Terminer"))) return;
           if (!s.heureFin) s.heureFin = heureDe();
           s._statut = "terminee"; await sauver(); toast("Session terminée : elle partira à la prochaine synchronisation."); accueil();
@@ -644,7 +707,7 @@ function ecranSeanceTsv(id) {
       champ("Tireur", choix(s, "tireur", options(L().tireurs), () => { s.carnet = !!trouver(L().tireurs, s.tireur)?.carnet; redessiner(); })),
       champ("Stand", choix(s, "stand", options(L().stands))),
       champ("Arme", choix(s, "arme", options(armesPour(s)), redessiner)),
-      champ("Munition", choix(s, "munition", options(munitionsPour(s)), () => { const mm = munitionDe(s); s.lot = mm?.lots?.length === 1 ? mm.lots[0].id : null; s.douille = douilleParDefaut(s); redessiner(); })),
+      champ("Munition", choix(s, "munition", optionsMunitions(munitionsPour(s)), () => { const mm = munitionDe(s); s.lot = mm?.lots?.length === 1 ? mm.lots[0].id : null; s.douille = douilleParDefaut(s); redessiner(); })),
       m?.rechargee ? champ("Lot de douilles", choix(s, "lot", options(m.lots ?? []))) : null,
       champ("Munitions tirées", el("div", { class: "compteur" },
         saisie(s, "tirs", { inputmode: "numeric" }, true),
@@ -656,6 +719,7 @@ function ecranSeanceTsv(id) {
       // Nombre de douilles récupérées (vide = toutes), qui rentrent dans le stock de douilles vides
       m?.rechargee || (m && s.douille) ? champ("Douilles récupérées", saisie(s, "recuperees", { inputmode: "numeric", placeholder: "Vide = toutes" }, true),
         "Elles rentrent dans le stock de douilles à la validation sur le PC.") : null,
+      ...lignesAutres(s, true, "Munitions tirées", redessiner),
       champ("Exercice", saisie(s, "exercice")),
       caseACocher(s, "carnet", "Inscrire au carnet de tir", redessiner),
       s.carnet ? champ("Responsable (contrôle)", saisie(s, "responsable")) : null,
@@ -664,6 +728,7 @@ function ecranSeanceTsv(id) {
       modifiable ? el("button", { class: "principal", onclick: async () => {
         if (!s.arme || !s.munition || !(s.tirs > 0)) { toast("Indiquez l'arme, la munition et le nombre de tirs."); return; }
         if (s.recuperees > s.tirs) { toast("Les douilles récupérées ne peuvent pas dépasser les munitions tirées."); return; }
+        if (erreurAutres(s)) { toast(erreurAutres(s)); return; }
         s._statut = "terminee"; await sauver(); toast("Séance terminée : elle partira à la prochaine synchronisation."); accueil();
       } }, "Terminer la séance")
         : !s._exportee ? el("button", { onclick: () => { s._statut = "encours"; sauver(); redessiner(); } }, "Rouvrir pour modifier") : el("p", { class: "note" }, "Envoyée au PC : modifiez-la dans Gestion Tir."),

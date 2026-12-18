@@ -169,3 +169,7 @@ canvas.photo-canvas { transform-origin: 0 0; }
 .photo-outil button { flex: 1; padding: 8px 4px; }
 .photo-outil button.actif { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); font-weight: 700; }
 .photo-outil[hidden] { display: none; }
+/* Munitions supplémentaires d'une saisie (autres boîtes) */
+.autre-munition { border-top: 1px solid var(--bord, #8884); margin-top: 10px; padding-top: 8px; }
+.entete-autre { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.entete-autre button.petit { padding: 4px 10px; font-size: 0.9em; }
